@@ -1,7 +1,3 @@
-
-cd ~/openDIS/examples/10_strain_hardening
-
-cat > submit_a100.sh <<'EOF'
 #!/bin/bash -l
 #SBATCH --job-name=strain_a100
 #SBATCH --nodes=1
@@ -55,7 +51,3 @@ time python -u test_strain_hardening_exadis.py
 
 echo "===== Simulation Finished ====="
 date
-EOF
-
-chmod +x submit_a100.sh
-bash -n submit_a100.sh
