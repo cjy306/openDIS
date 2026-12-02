@@ -37,7 +37,7 @@ echo "Python: $(command -v python)"
 echo "CUDA_VISIBLE_DEVICES: ${CUDA_VISIBLE_DEVICES:-unset}"
 
 echo "===== Git Version ====="
-git -C "$ROOT" log -1 --oneline
+if command -v git >/dev/null 2>&1; then git -C "$ROOT" log -1 --oneline || true; else echo "Git unavailable on compute node"; fi
 
 echo "===== GPU Information ====="
 nvidia-smi
