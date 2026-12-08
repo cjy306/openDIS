@@ -17,6 +17,7 @@
 
 #include <unordered_map>
 #include <cstdint>
+#include <cfloat>
 
 namespace ExaDiS {
 
@@ -116,40 +117,33 @@ public:
                         }
                     }
 
-                    if (n_glide.norm2() > 0.5) {
-                        // Project sphere center onto glide plane
-                        Vec3 C = d_obs(j).center;
-                        double h = dot(C - pos, n_glide);
-                        Vec3 C_proj = C - h * n_glide;
+                    if (n_glide.norm2() <= 0.5) continue;
 
-                        // Intersection circle radius
-                        double r_circle2 = r2 - h * h;
-                        if (r_circle2 > 0.0) {
-                            double r_circle = sqrt(r_circle2);
-                            // Direction from C_proj to node (in glide plane)
-                            Vec3 d_dir = pos - C_proj;
-                            double d_norm = d_dir.norm();
-                            if (d_norm > 1e-10) {
-                                d_dir = (1.0 / d_norm) * d_dir;
-                            } else {
-                                // Node is at center projection, pick arbitrary in-plane direction
-                                Vec3 arb = (fabs(n_glide.x) < 0.9) ? Vec3(1,0,0) : Vec3(0,1,0);
-                                d_dir = cross(n_glide, arb).normalized();
-                            }
-                            // Project to nearest point on intersection circle
-                            nodes[i].pos = C_proj + r_circle * d_dir;
-                        } else {
-                            // Glide plane doesn't intersect sphere, fallback to radial
-                            double dist = sqrt(dist2);
-                            Vec3 normal = (dist > 1e-10) ? (1.0/dist) * dv : Vec3(0,0,1);
-                            nodes[i].pos = C + R * normal;
-                        }
-                    } else {
-                        // No valid glide plane, fallback to radial projection
-                        double dist = sqrt(dist2);
-                        Vec3 normal = (dist > 1e-10) ? (1.0/dist) * dv : Vec3(0,0,1);
-                        nodes[i].pos = d_obs(j).center + R * normal;
+                    Vec3 C = d_obs(j).center;
+                    double h = dot(C - pos, n_glide);
+                    double r_circle2 = r2 - h * h;
+                    // # PHYS-APPROX: treat roundoff-scale |R^2-h^2| as tangency;
+                    // ceiling = unresolved near-tangent circles; upgrade = higher-precision predicate.
+                    double tangent_tol = 16.0 * DBL_EPSILON * r2;
+                    if (r_circle2 < -tangent_tol) continue;
+
+                    Vec3 C_proj = C - h * n_glide;
+                    if (r_circle2 <= tangent_tol) {
+                        nodes[i].pos = C_proj;
+                        return;
                     }
+
+                    // Project to the nearest point on the intersection circle.
+                    Vec3 d_dir = pos - C_proj;
+                    double d_norm = d_dir.norm();
+                    if (d_norm > 1e-10) {
+                        d_dir = (1.0 / d_norm) * d_dir;
+                    } else {
+                        // Node is at center projection, pick arbitrary in-plane direction
+                        Vec3 arb = (fabs(n_glide.x) < 0.9) ? Vec3(1,0,0) : Vec3(0,1,0);
+                        d_dir = cross(n_glide, arb).normalized();
+                    }
+                    nodes[i].pos = C_proj + sqrt(r_circle2) * d_dir;
                     return;
                 }
             }
