@@ -324,7 +324,7 @@ class CalForce:
         self.force.pre_compute_force(G.net)
         return state
     
-    def OneNodeForce(self, N: DisNetManager, state: dict, tag: Tag, update_state=True) -> np.array:
+    def OneNodeForce(self, N: DisNetManager, state: dict, tag: Tag, update_state=True, match_global=False) -> np.array:
         applied_stress = state["applied_stress"]
         G = N.get_disnet(ExaDisNet)
         # find node index
@@ -333,7 +333,7 @@ class CalForce:
         if ind.size != 1:
             raise ValueError("Cannot find node tag (%d,%d) in OneNodeForce" % tuple(tag))
         # compute node force
-        f = self.force.compute_node_force(G.net, ind[0], applied_stress=applied_stress)
+        f = self.force.compute_node_force(G.net, ind[0], applied_stress=applied_stress, match_global=match_global)
         f = np.array(f)
         # update force dictionary if needed
         if update_state:
@@ -402,6 +402,12 @@ class MobilityLaw:
             mobparams = pyexadis.Mobility_BCC_0B_Params(Medge, Mscrew, Mclimb, Fedge, Fscrew, vmax)
             self.mobility = pyexadis.make_mobility_bcc_0b(params=params, mobparams=mobparams)
             
+        elif self.mobility_law == 'BCC_0C':
+            mobparams = pyexadis.Mobility_BCC_0C_Params()
+            for name, value in kwargs.items():
+                setattr(mobparams, name, value)
+            self.mobility = pyexadis.make_mobility_bcc_0c(params=params, mobparams=mobparams)
+
         elif self.mobility_law == 'BCC_NL':
             tempK = kwargs.get('tempK', 300.0)
             vmax = kwargs.get('vmax', -1.0)
@@ -477,7 +483,7 @@ class MobilityLaw:
             else:
                 state["nodevels"] = np.array([v])
                 state["nodeveltags"] = np.array([tag])
-        return f
+        return v
 
 
 class MobilityLawPython:
@@ -725,6 +731,7 @@ class SimulateNetwork:
                  write_freq: int=None,
                  write_dir: str='',
                  exadis_plastic_strain: bool=True,
+                 write_format="data",
                  **kwargs) -> None:
         self.calforce = calforce
         self.mobility = mobility
@@ -744,6 +751,11 @@ class SimulateNetwork:
         self.plot_freq = plot_freq
         self.plot_pause_seconds = plot_pause_seconds
         self.write_freq = write_freq
+        formats = [write_format] if isinstance(write_format, str) else list(write_format)
+        aliases = {"paradis": "data", "hdf5": "h5"}
+        self.write_format = list(dict.fromkeys(aliases.get(f.lower(), f.lower()) for f in formats))
+        if any(f not in ("data", "ca", "vtk", "h5", "json") for f in self.write_format):
+            raise ValueError(f"Unknown configuration output format: {self.write_format}")
         self.write_dir = write_dir
         if self.write_dir and not os.path.exists(self.write_dir):
             os.makedirs(self.write_dir)
@@ -770,6 +782,25 @@ class SimulateNetwork:
                 f.write('# Step Strain Stress Density Nnodes Nsegs dt\n')
                 np.savetxt(f, np.array(self.results), fmt='%d %e %e %e %d %d %e')
     
+    def write_config(self, N: DisNetManager, state: dict, basename=None, formats=None):
+        """write_config: write current dislocation configuration into a file
+        """
+        from pyexadis_utils import write_data, write_vtk, write_ca, write_hdf5
+        if basename is None:
+            basename = f"config.{state['istep']}"
+        for file_format in (self.write_format if formats is None else formats):
+            if file_format.lower() in ['data', 'paradis']:
+                write_data(N, os.path.join(self.write_dir, f"{basename}.data"))
+            elif file_format.lower() == 'ca':
+                write_ca(N, os.path.join(self.write_dir, f"{basename}.ca"),
+                         crystal=state["crystal"], Rorient=state["Rorient"] if "Rorient" in state else np.eye(3))
+            elif file_format.lower() == 'vtk':
+                write_vtk(N, os.path.join(self.write_dir, f"{basename}.vtk"))
+            elif file_format.lower() in ['hdf5', 'h5']:
+                write_hdf5(N, os.path.join(self.write_dir, f"{basename}.h5"))
+            elif file_format.lower() == 'json':
+                N.write_json(os.path.join(self.write_dir, f"{basename}.json"))
+
     def save_old_nodes(self, N: DisNetManager, state: dict):
         """save_old_nodes: save current nodal positions
         """
@@ -917,7 +948,7 @@ class SimulateNetwork:
         """
         if self.write_freq != None:
             if state["istep"] % self.write_freq == 0:
-                N.get_disnet(ExaDisNet).write_data(os.path.join(self.write_dir, 'config.%d.data'%state["istep"]))
+                self.write_config(N, state)
                 # dump current results into file
                 if self.print_freq != None: self.write_results()
     
@@ -976,7 +1007,7 @@ class SimulateNetwork:
             self.vis.plot_disnet(N, state=state, trim=True, block=False)
             
         if self.write_freq != None:
-            N.get_disnet(ExaDisNet).write_data(os.path.join(self.write_dir, 'config.0.data'))
+            self.write_config(N, state, basename="config.0")
         
         # time stepping
         self.tstep = state["istep"] if "istep" in state else 0
@@ -1034,6 +1065,7 @@ class SimulateNetworkPerf(SimulateNetwork):
             ctrl.edir = np.array(state["edir"])
         ctrl.appstress = np.array(state["applied_stress"][[0,5,4,5,1,3,4,3,2]]).reshape(3,3)
         if self.rotation is not None: ctrl.rotation = self.rotation
+        ctrl.write_data_config = "data" in self.write_format
         ctrl.printfreq = self.print_freq
         ctrl.propfreq = self.print_freq
         if self.write_freq_dt is not None:
@@ -1111,11 +1143,16 @@ class SimulateNetworkPerf(SimulateNetwork):
         ctrl = self.get_exadis_ctrl(state)
         
         # initialize simulation
+        extra_formats = [f for f in self.write_format if f != "data"]
         driver.initialize(ctrl)
+        if extra_formats and driver.config_output_index >= 0:
+            self.write_config(N, state, f"config.{driver.config_output_index}", extra_formats)
         
         # time stepping
         while stepper.iterate(driver):
             driver.step(ctrl)
+            if extra_formats and driver.config_output_index >= 0:
+                self.write_config(N, state, f"config.{driver.config_output_index}", extra_formats)
         
         # update state dictionary
         state = driver.update_state(state)

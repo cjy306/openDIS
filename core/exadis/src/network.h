@@ -477,7 +477,15 @@ public:
         refresh_tags();
     }
     
-    std::vector<std::vector<int> > physical_links();
+    struct DisLinks {
+        int number_of_links = 0;
+        std::vector<std::vector<int>> links_segs, links_nodes;
+        std::vector<int> segs_link;
+    };
+    DisLinks physical_link_data(std::vector<int> physical_nodes={});
+    std::vector<std::vector<int> > physical_links(std::vector<int> physical_nodes={}) {
+        return physical_link_data(physical_nodes).links_segs;
+    }
     
     double dislocation_density(double burgmag);
     void write_data(std::string filename);
