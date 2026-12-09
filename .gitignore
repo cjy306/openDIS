@@ -22,3 +22,6 @@ slurm-*.out
 slurm-*.err
 output*/
 *.csv
+# Paratera performance logs
+slurm-*.out_perf
+slurm-*.err_perf
