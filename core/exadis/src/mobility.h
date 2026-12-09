@@ -119,6 +119,7 @@ void apply_velocity_cap(const double &vmax, const double &vscale, Vec3 &v)
 // Available mobility types
 #include "mobility_glide.h"
 #include "mobility_bcc0b.h"
+#include "mobility_bcc0c.h"
 #include "mobility_fcc0.h"
 #include "mobility_fcc0_fric.h"
 #include "mobility_fcc0b.h"

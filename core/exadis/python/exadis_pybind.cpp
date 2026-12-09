@@ -418,7 +418,7 @@ void CrystalParams::set_crystal_type(std::string crystalname) {
 template<class F>
 ForceBind make_force(Params& params, typename F::Params& fparams, Cell cell)
 {
-    params.check_params();
+    params.check_params(false);
     System* system = make_system(new SerialDisNet(cell), Crystal(params.crystal), params);
     
     Force* force = exadis_new<F>(system, fparams);
@@ -448,7 +448,7 @@ ForceBind make_force(Params& params, typename F::Params& fparams, Cell cell)
 
 ForceBind make_force_global(Params& params, py::dict& fparams, Cell cell)
 {
-    params.check_params();
+    params.check_params(false);
     System* system = make_system(new SerialDisNet(cell), Crystal(params.crystal), params);
     
     ForceType::GLOBAL_MODEL* force = exadis_new<ForceType::GLOBAL_MODEL>();
@@ -563,7 +563,7 @@ std::vector<Vec3> compute_force_segseglist(ExaDisNet& disnet, double MU, double 
  *-------------------------------------------------------------------------*/
 MobilityBind make_mobility_python(Params& params, py::object pymobility)
 {
-    params.check_params();
+    params.check_params(false);
     Mobility* mobility = exadis_new<MobilityPython>(pymobility);
     return MobilityBind(mobility, params);
 }
@@ -601,7 +601,7 @@ template<class I>
 IntegratorBind make_integrator(Params& params, typename I::Params itgrparams,
                                ForceBind& forcebind, MobilityBind& mobbind)
 {
-    params.check_params();
+    params.check_params(false);
     System* system = make_system(new SerialDisNet(), Crystal(params.crystal), params);
     
     Force* force = forcebind.force;
@@ -668,6 +668,7 @@ double integrate_euler(ExaDisNet& disnet, Params& _params, double dt, std::vecto
  *-------------------------------------------------------------------------*/
 CollisionBind make_collision(std::string collision_mode, Params& params)
 {
+    params.check_params(false);
     System* system = make_system(new SerialDisNet(), Crystal(params.crystal), params);
     
     Collision* collision;
@@ -726,7 +727,7 @@ TopologyBind make_topology(std::string topology_mode, Params& params,
                            typename Topology::Params topolparams,
                            ForceBind& forcebind, MobilityBind& mobbind)
 {
-    params.check_params();
+    params.check_params(false);
     System* system = make_system(new SerialDisNet(), Crystal(params.crystal), params);
     
     Force* force = forcebind.force;
@@ -778,6 +779,7 @@ void handle_topology(ExaDisNet& disnet, TopologyBind& topolbind, double dt)
  *-------------------------------------------------------------------------*/
 RemeshBind make_remesh(std::string remesh_rule, Params& params, RemeshSerial::Params& remeshparams)
 {
+    params.check_params(false);
     System* system = make_system(new SerialDisNet(), Crystal(params.crystal), params);
     
     Remesh* remesh;
@@ -1056,7 +1058,7 @@ PYBIND11_MODULE(pyexadis, m) {
         .def("_add_seg", (void (SerialDisNet::*)(int, int, const Vec3&, const Vec3&)) &SerialDisNet::add_seg,
              "Add segment (n1,n2,burg[,plane]) to the network", py::arg("n1"), py::arg("n2"), py::arg("burg"), py::arg("plane")=Vec3(0.0))
         .def("move_node", &SerialDisNet::move_node)
-        .def("split_seg", &SerialDisNet::split_seg)
+        .def("split_seg", &SerialDisNet::split_seg, py::arg("i"), py::arg("pos"), py::arg("update_conn")=true)
         .def("split_node", &SerialDisNet::split_node)
         .def("merge_nodes", &SerialDisNet::merge_nodes)
         .def("merge_nodes_position", &SerialDisNet::merge_nodes_position)
@@ -1065,6 +1067,11 @@ PYBIND11_MODULE(pyexadis, m) {
         .def("purge_network", &SerialDisNet::purge_network)
         .def("update", &SerialDisNet::update, "Update network memory after modifications");
     
+    py::class_<SerialDisNet::DisLinks>(m, "DisLinks")
+        .def_readwrite("number_of_links", &SerialDisNet::DisLinks::number_of_links)
+        .def_readwrite("links_segs", &SerialDisNet::DisLinks::links_segs)
+        .def_readwrite("links_nodes", &SerialDisNet::DisLinks::links_nodes)
+        .def_readwrite("segs_link", &SerialDisNet::DisLinks::segs_link);
     py::class_<ExaDisNet>(m, "ExaDisNet")
         .def(py::init<>())
         .def(py::init<Cell&, std::vector<std::vector<double> >&, std::vector<std::vector<double> >&>(),
@@ -1084,7 +1091,8 @@ PYBIND11_MODULE(pyexadis, m) {
         .def("set_velocities", &ExaDisNet::set_velocities, "Set the list of node velocities (vx,vy,vz) of the network")
         .def("write_data", &ExaDisNet::write_data, "Write network in ParaDiS format")
         .def("get_plastic_strain", &ExaDisNet::get_plastic_strain, "Returns plastic strain as computed since the last integration step")
-        .def("physical_links", &ExaDisNet::physical_links, "Returns the list of segments for each physical dislocation link")
+        .def("physical_links", &ExaDisNet::physical_links, py::arg("physical_nodes")=std::vector<int>())
+        .def("physical_link_data", &ExaDisNet::physical_link_data, py::arg("physical_nodes")=std::vector<int>())
         .def("_get_crystal", &ExaDisNet::get_crystal, "Get the Crystal object",
              py::return_value_policy::reference_internal)
         .def("_get_serial_network", &ExaDisNet::get_serial_network, "Get the SerialDisNet object",
@@ -1144,6 +1152,26 @@ PYBIND11_MODULE(pyexadis, m) {
     py::class_<MobilityType::BCC_0B::Params>(m, "Mobility_BCC_0B_Params")
         .def(py::init<double, double, double, double, double, double>(), py::arg("Medge"), py::arg("Mscrew"),
         py::arg("Mclimb"), py::arg("Fedge")=0.0, py::arg("Fscrew")=0.0, py::arg("vmax")=-1.0);
+    using BCC0CParams = MobilityType::BCC_0C::Params;
+    py::class_<BCC0CParams>(m, "Mobility_BCC_0C_Params")
+        .def(py::init<>())
+        .def_readwrite("Medge", &BCC0CParams::Medge)
+        .def_readwrite("Mscrew", &BCC0CParams::Mscrew)
+        .def_readwrite("Mclimb", &BCC0CParams::Mclimb)
+        .def_readwrite("FscrewTATasym", &BCC0CParams::FscrewTATasym)
+        .def_readwrite("vmax", &BCC0CParams::vmax)
+        .def_readwrite("tempK", &BCC0CParams::tempK)
+        .def_readwrite("tau0", &BCC0CParams::tau0)
+        .def_readwrite("p", &BCC0CParams::p)
+        .def_readwrite("q", &BCC0CParams::q)
+        .def_readwrite("H0", &BCC0CParams::H0)
+        .def_readwrite("T0", &BCC0CParams::T0)
+        .def_readwrite("tauv", &BCC0CParams::tauv)
+        .def_readwrite("B1screw", &BCC0CParams::B1screw)
+        .def_readwrite("B1edge", &BCC0CParams::B1edge)
+        .def_readwrite("Dedge", &BCC0CParams::Dedge)
+        .def_readwrite("D1edge", &BCC0CParams::D1edge)
+        .def_readwrite("v0edge", &BCC0CParams::v0edge);
     py::class_<MobilityType::BCC_NL::Params>(m, "Mobility_BCC_NL_Params")
         .def(py::init<double, double, double, double, double, double>(), py::arg("tempK"), py::arg("vmax"),
         py::arg("Peierls"), py::arg("Bscrew"), py::arg("B0edge"), py::arg("B1edge"));
@@ -1340,7 +1368,7 @@ PYBIND11_MODULE(pyexadis, m) {
     py::class_<ForcePython, Force> force_python(force_m, "ForcePython");
     force_python
         .def_static("make", [](Params& params, py::object pyforce) {
-            params.check_params();
+            params.check_params(false);
             Force* force = exadis_new<ForcePython>(pyforce);
             return ForceBind(force, ForceBind::PYTHON_MODEL, params);
         }, py::arg("params"), py::arg("force"));
@@ -1357,7 +1385,7 @@ PYBIND11_MODULE(pyexadis, m) {
         .def("pre_compute_force", &ForceBind::pre_compute_force, "Wrapper to perform pre-computations before compute_node_force()",
              py::arg("net"))
         .def("compute_node_force", &ForceBind::compute_node_force, "Wrapper to compute the force on a single node",
-             py::arg("net"), py::arg("i"), py::arg("applied_stress"));
+             py::arg("net"), py::arg("i"), py::arg("applied_stress"), py::arg("match_global")=false);
     
     // Force wrappers
     m.def("compute_force_n2", &compute_force_n2, "Compute elastic forces using the brute-force N^2 calculation",
@@ -1374,6 +1402,8 @@ PYBIND11_MODULE(pyexadis, m) {
     m.def("make_mobility_glide", &make_mobility<MobilityType::GLIDE>, "Instantiate a GLIDE mobility law",
           py::arg("params"), py::arg("mobparams"));
     m.def("make_mobility_bcc_0b", &make_mobility<MobilityType::BCC_0B>, "Instantiate a BCC_0B mobility law",
+          py::arg("params"), py::arg("mobparams"));
+    m.def("make_mobility_bcc_0c", &make_mobility<MobilityType::BCC_0C>, "Instantiate a BCC_0C mobility law",
           py::arg("params"), py::arg("mobparams"));
     m.def("make_mobility_bcc_nl", &make_mobility<MobilityType::BCC_NL>, "Instantiate a BCC_NL mobility law",
           py::arg("params"), py::arg("mobparams"));
@@ -1450,7 +1480,8 @@ PYBIND11_MODULE(pyexadis, m) {
     // Driver
     py::class_<ExaDiSApp>(m, "ExaDiSApp");
     py::class_<Driver, ExaDiSApp> driver(m, "Driver");
-    driver.def(py::init<>())
+    driver.def_readonly("config_output_index", &Driver::config_output_index)
+        .def(py::init<>())
           .def(py::init<const SystemBind&>(), py::arg("system"))
           .def_readwrite("outputdir", &Driver::outputdir, "Output directory path for the simulation")
           .def("update_state", &Driver::update_state, "Update the state dictionary with simualtion state")
@@ -1476,6 +1507,7 @@ PYBIND11_MODULE(pyexadis, m) {
         .def_readwrite("printfreq", &Driver::Control::printfreq, "Print frequency")
         .def_readwrite("propfreq", &Driver::Control::propfreq, "Properties output frequency")
         .def_readwrite("outfreq", &Driver::Control::outfreq, "Configuration and restart output frequency")
+        .def_readwrite("write_data_config", &Driver::Control::write_data_config)
         .def_readwrite("outfreqdt", &Driver::Control::outfreqdt, "Configuration and restart output time frequency")
         .def("set_props", &Driver::Control::set_props, "Set property fields for the output")
         .def_readwrite("oprecwritefreq", &Driver::Control::oprecwritefreq, "OpRec write frequency")

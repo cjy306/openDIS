@@ -894,6 +894,7 @@ public:
         // Reset nodes flag
         Kokkos::resize(subgroups->nflag, network->Nnodes_local);
         reset_nodes_flag();
+        integrator->init_subcycling_step(system);
         
         // Time integrate highest group forces to set global time step
         system->devtimer[TIMER_GROUPN].start();
@@ -1011,6 +1012,7 @@ public:
         
         // Set the force group to -1 to skip unnecessary computations
         force->group = -1;
+        integrator->finish_subcycling_step(system);
         
         // Restore initial positions as old positions
         // for plastic strain calculation and collisions

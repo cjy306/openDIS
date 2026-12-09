@@ -103,6 +103,7 @@ public:
     System(const System&) = delete;
     void initialize(Params _params, Crystal _crystal, SerialDisNet* network);
     void register_neighbor_cutoff(double cutoff);
+    bool node_force_matches_compute = false;
     void plastic_strain();
     void reset_glide_planes();
     void write_config(std::string filename);

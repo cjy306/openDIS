@@ -444,6 +444,7 @@ void ExaDiSApp::update_mechanics(Control& ctrl)
  *-------------------------------------------------------------------------*/
 void ExaDiSApp::output(Control& ctrl)
 {
+    config_output_index = -1;
     // Print info in the console
     if (istep%ctrl.printfreq == 0) {
         if (ctrl.loading == STRAIN_RATE_CONTROL) {
@@ -497,7 +498,9 @@ void ExaDiSApp::output(Control& ctrl)
             outfilenum = outfilecounter++;
         }
         
-        system->write_config(outputdir+"/config."+std::to_string(outfilenum)+".data");
+        config_output_index = outfilenum;
+        if (ctrl.write_data_config)
+            system->write_config(outputdir+"/config."+std::to_string(outfilenum)+".data");
         
         // Restart files
         write_restart(outputdir+"/restart."+std::to_string(outfilenum)+".exadis");

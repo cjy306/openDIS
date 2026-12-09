@@ -208,6 +208,7 @@ bool SerialDisNet::merge_nodes_position(int n1, int n2, const Vec3& pos, Mat33& 
     // Update the plastic strain as needed
     Mat33 dEp_updt = Mat33().zero();
     update_node_plastic_strain(n1, nodes[n1].pos, pos, dEp_updt);
+    nodes[n1].pos = pos; // The shared segment has already swept its area.
     update_node_plastic_strain(n2, nodes[n2].pos, pos, dEp_updt);
     
     // Update nodes connectivity
@@ -454,9 +455,22 @@ void SerialDisNet::purge_network()
  *                  breadth first search graph traversal algorithm.
  *
  *-------------------------------------------------------------------------*/
-std::vector<std::vector<int> > SerialDisNet::physical_links()
+SerialDisNet::DisLinks SerialDisNet::physical_link_data(std::vector<int> physical_nodes)
 {
-    std::vector<std::vector<int> > seglinks;
+    if (physical_nodes.size() > 0) {
+        if (physical_nodes.size() != number_of_nodes())
+            ExaDiS_fatal("Error: physical_nodes must have the same size as the number of nodes\n");
+        for (int n = 0; n < number_of_nodes(); n++)
+            if (!physical_nodes[n] && conn[n].num != 2)
+                ExaDiS_fatal("Error: every non-physical node must have exactly two neighbors\n");
+    } else {
+        physical_nodes.resize(number_of_nodes());
+        for (int n = 0; n < number_of_nodes(); n++)
+            physical_nodes[n] = !discretization_node(n);
+    }
+
+    DisLinks dislinks;
+    dislinks.segs_link.resize(number_of_segs());
     std::vector<int> visited(number_of_nodes(), -1);
     
     // Loop over the main component of the graph
@@ -464,8 +478,9 @@ std::vector<std::vector<int> > SerialDisNet::physical_links()
     int np = 0;
     int nl = 0;
     std::vector<int> curlink;
+    std::vector<int> curnode;
     for (int n = 0; n < number_of_nodes(); n++) {
-        if (discretization_node(n)) continue;
+        if (!physical_nodes[n]) continue;
         int ni;
         if (visited[n] == -1) {
             np++;
@@ -480,18 +495,23 @@ std::vector<std::vector<int> > SerialDisNet::physical_links()
             int il = conn[n].seg[k];
             if (visited[nn] == -1) {
                 curlink.push_back(il);
+                curnode.push_back(n);
+                curnode.push_back(nn);
+                dislinks.segs_link[il] = nl;
                 int prev = n;
-                if (!discretization_node(nn)) {
+                if (physical_nodes[nn]) {
                     np++;
                     nni = np-1;
-                    seglinks.push_back(curlink);
+                    dislinks.links_segs.push_back(curlink);
                     curlink.clear();
+                    dislinks.links_nodes.push_back(curnode);
+                    curnode.clear();
                     nl++;
                     visited[nn] = nni;
                 } else {
                     visited[nn] = 1;
                 }
-                while (discretization_node(nn)) {
+                while (!physical_nodes[nn]) {
                     for (int l = 0; l < conn[nn].num; l++) {
                         if (conn[nn].node[l] != prev || l == conn[nn].num-1) {
                             prev = nn;
@@ -501,7 +521,9 @@ std::vector<std::vector<int> > SerialDisNet::physical_links()
                         }
                     }
                     curlink.push_back(ilp);
-                    if (!discretization_node(nn)) {
+                    curnode.push_back(nn);
+                    dislinks.segs_link[ilp] = nl;
+                    if (physical_nodes[nn]) {
                         if (visited[nn] == -1) {
                             np++;
                             nni = np-1;
@@ -509,8 +531,10 @@ std::vector<std::vector<int> > SerialDisNet::physical_links()
                         } else {
                             nni = visited[nn];
                         }
-                        seglinks.push_back(curlink);
+                        dislinks.links_segs.push_back(curlink);
                         curlink.clear();
+                        dislinks.links_nodes.push_back(curnode);
+                        curnode.clear();
                         nl++;
                     } else {
                         visited[nn] = 1;
@@ -518,10 +542,15 @@ std::vector<std::vector<int> > SerialDisNet::physical_links()
                 }
             } else {
                 nni = visited[nn];
-                if (!discretization_node(nn) && nn > n) {
+                if (physical_nodes[nn] && nn > n) {
                     curlink.push_back(il);
-                    seglinks.push_back(curlink);
+                    dislinks.links_segs.push_back(curlink);
                     curlink.clear();
+                    curnode.push_back(n);
+                    curnode.push_back(nn);
+                    dislinks.links_nodes.push_back(curnode);
+                    curnode.clear();
+                    dislinks.segs_link[il] = nl;
                     nl++;
                 } else if (nn == n) {
                     #if 0
@@ -533,20 +562,23 @@ std::vector<std::vector<int> > SerialDisNet::physical_links()
         }
         if (selfconn) {
             ExaDiS_log("Error: self connection error for node %d\n", n);
-            return std::vector<std::vector<int> >();
+            return DisLinks();
         }
     }
     
     // Loop over infinite lines and closed loops (minor graph components)
     for (int n = 0; n < number_of_nodes(); n++) {
-        if (visited[n] == -1 && discretization_node(n)) {
+        if (visited[n] == -1 && !physical_nodes[n]) {
             np++;
             int ni = np-1;
             visited[n] = ni;
+            curnode.push_back(n);
             int prev = n;
             int nn = conn[n].node[0];
             int il = conn[n].seg[0];
             curlink.push_back(il);
+            curnode.push_back(nn);
+            dislinks.segs_link[il] = nl;
             while (nn != n) {
                 visited[nn] = 1;
                 for (int l = 0; l < conn[nn].num; l++) {
@@ -558,14 +590,19 @@ std::vector<std::vector<int> > SerialDisNet::physical_links()
                     }
                 }
                 curlink.push_back(ilp);
+                curnode.push_back(nn);
+                dislinks.segs_link[ilp] = nl;
             }
-            seglinks.push_back(curlink);
+            dislinks.links_segs.push_back(curlink);
             curlink.clear();
+            dislinks.links_nodes.push_back(curnode);
+            curnode.clear();
             nl++;
         }
     }
     
-    return seglinks;
+    dislinks.number_of_links = (int)dislinks.links_segs.size();
+    return dislinks;
 }
 
 /*---------------------------------------------------------------------------

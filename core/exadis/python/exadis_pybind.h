@@ -218,7 +218,8 @@ struct ExaDisNet {
     Crystal* get_crystal() { return &system->crystal; }
     SerialDisNet* get_serial_network() { return system->get_serial_network(); }
     
-    std::vector<std::vector<int> > physical_links() { return system->get_serial_network()->physical_links(); }
+    std::vector<std::vector<int> > physical_links(std::vector<int> mask) { return system->get_serial_network()->physical_links(mask); }
+    SerialDisNet::DisLinks physical_link_data(std::vector<int> mask) { return system->get_serial_network()->physical_link_data(mask); }
     
     void write_data(std::string filename) { system->get_serial_network()->write_data(filename); }
 
@@ -341,7 +342,7 @@ struct ForceBind {
         return forces;
     }
     Vec3 compute_node_force(ExaDisNet& disnet, int i, 
-                            std::vector<double> applied_stress) {
+                            std::vector<double> applied_stress, bool match_global = false) {
         System* system = disnet.adjust_system(params);
         system->extstress = Mat33().voigt(applied_stress.data());
         // Warning: the user must ensure the pre_compute is up-to-date...
@@ -349,6 +350,12 @@ struct ForceBind {
             force->pre_compute(system);
             pre_computed = true;
         }
+        struct RestoreFlag {
+            bool& flag;
+            bool previous;
+            ~RestoreFlag() { flag = previous; }
+        } restore{system->node_force_matches_compute, system->node_force_matches_compute};
+        system->node_force_matches_compute = match_global;
         Vec3 f = force->node_force(system, i);
         return f;
     }
@@ -428,7 +435,7 @@ public:
 template<class M>
 MobilityBind make_mobility(Params& params, typename M::Params mobparams)
 {
-    params.check_params();
+    params.check_params(false);
     System* system = make_system(new SerialDisNet(), Crystal(params.crystal), params);
     
     Mobility* mobility = new M(system, mobparams);
@@ -499,6 +506,8 @@ Topology* make_topology_parallel(System* system, Force* force, Mobility* mobilit
     Topology* topology;
     if (strcmp(mobility->name(), "MobilityBCC0b") == 0) {
         topology = new TopologyParallel<F,MobilityType::BCC_0B>(system, force, mobility, topolparams);
+    } else if (strcmp(mobility->name(), "MobilityBCC0c") == 0) {
+        topology = new TopologyParallel<F,MobilityType::BCC_0C>(system, force, mobility, topolparams);
     } else if (strcmp(mobility->name(), "MobilityFCC0") == 0) {
         topology = new TopologyParallel<F,MobilityType::FCC_0>(system, force, mobility, topolparams);
     } else if (strcmp(mobility->name(), "MobilityFCC0_fric") == 0) {
