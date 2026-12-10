@@ -19,4 +19,4 @@ export OMP_NUM_THREADS="$SLURM_CPUS_PER_TASK"
 export OMP_PROC_BIND=spread
 export OMP_PLACES=threads
 
-python -u vtk.py
+python -u vtk.py "$@"

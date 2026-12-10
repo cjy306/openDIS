@@ -1,4 +1,5 @@
 """Convert saved ParaDiS configurations to a dislocation VTK series."""
+import argparse
 import os
 from pathlib import Path
 import sys
@@ -7,12 +8,24 @@ import numpy as np
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--start-step", type=int, default=0, help="First simulation step (inclusive)")
+    parser.add_argument("--end-step", type=int, help="Last simulation step (inclusive)")
+    args = parser.parse_args()
+    if args.start_step < 0 or (args.end_step is not None and args.end_step < args.start_step):
+        parser.error("Require 0 <= start-step <= end-step")
     case = Path(__file__).resolve().parent
     repo = Path(os.environ.get("OPENDIS_ROOT", case.parent))
     source = case / "output"
-    frames = sorted(source.glob("config.*.data"), key=lambda p: int(p.stem.split(".")[-1]))
+    frames = []
+    for frame in source.glob("config.*.data"):
+        step = int(frame.stem.split(".")[-1])
+        if step >= args.start_step and (args.end_step is None or step <= args.end_step):
+            frames.append((step, frame))
+    frames.sort()
     if not frames:
-        raise FileNotFoundError(f"No config.*.data in {source}")
+        parser.error(f"No saved frames in the selected range in {source}")
+    print(f"Selected {len(frames)} saved frames: steps {frames[0][0]} to {frames[-1][0]}", flush=True)
 
     for part in ("core/exadis/python", "core/pydis/python", "python", "lib"):
         sys.path.insert(0, str(repo / part))
@@ -25,8 +38,8 @@ def main():
     target.mkdir(exist_ok=True)
     pyexadis.initialize()
     try:
-        for frame in frames:
-            write_vtk(read_paradis(str(frame)), str(target / (frame.stem + ".vtk")),
+        for step, frame in frames:
+            write_vtk(read_paradis(str(frame)), str(target / f"config.{step:06d}.vtk"),
                       crystal="FCC", Rorient=orientation)
     finally:
         pyexadis.finalize()
