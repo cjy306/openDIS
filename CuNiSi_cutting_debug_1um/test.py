@@ -1,4 +1,4 @@
-"""Unrelaxed initial network under [112] tension at 1e3/s to 0.1% (cutting control)."""
+"""Unrelaxed initial network under [112] tension at 1e3/s to 0.5% (cutting control)."""
 import argparse
 import json
 import os
@@ -40,7 +40,8 @@ def make_modules(net, state):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--init", default="init")
-    parser.add_argument("--out", default="output")
+    parser.add_argument("--out", default=None)
+    parser.add_argument("--restart-from", type=Path, help="Previous loading output directory")
     parser.add_argument("--check-runtime", action="store_true")
     args = parser.parse_args()
     import pyexadis
@@ -50,7 +51,7 @@ def main():
     if args.check_runtime:
         print(pyexadis.__file__)
         return
-    init, out = BASE_DIR/args.init, BASE_DIR/args.out
+    init, out = BASE_DIR/args.init, BASE_DIR/(args.out or ('output_005' if args.restart_from else 'output'))
     if out.exists() and any(out.iterdir()):
         raise FileExistsError("Output exists; select a new --out")
     table = np.loadtxt(init/"particles_small.data", ndmin=2)
@@ -67,20 +68,25 @@ def main():
         network.net.load_obstacles_mixed(geometry[:, :3].tolist(), geometry[:, 3].tolist(),
                                          table[:, 5].astype(int).tolist(), angles.tolist())
         print(f"Loaded {len(table)} type-1 particles: radius={geometry[0,3]:.4f} b, angle={np.rad2deg(angles[0]):g} deg")
+        restart = None
+        if args.restart_from:
+            from loading_restart import prepare_restart
+            restart = prepare_restart(BASE_DIR/args.restart_from, out, np.asarray(network.net.get_nodes_array()))
         net = DisNetManager(network)
         # PHYS-APPROX: load unrelaxed seeds; ceiling = initial transients can affect yield;
         # upgrade = compare with equilibrated initial networks.
         out.mkdir(parents=True, exist_ok=True)
-        network.write_data(str(out/"loading_start.data"))
+        if not restart:
+            network.write_data(str(out/"loading_start.data"))
         loading_state = dict(state)
         edir = Rorient @ (np.array([1.,1.,2.])/np.sqrt(6))
         sim = SimulateNetworkPerf(**make_modules(net,loading_state),state=loading_state,
             burgmag=state["burgmag"],loading_mode="strain_rate",applied_stress=np.zeros(6),
-            erate=1e3,edir=edir,max_strain=0.001,rotation=False,
-            print_freq=1,write_freq=10,write_dir=str(out),
+            erate=1e3,edir=edir,max_strain=0.005,restart=restart,rotation=False,
+            print_freq=1,write_freq=500,write_dir=str(out),
             out_props=["step","strain","stress","density","time","dt","Nnodes","Nsegs"])
         (out/"run_settings.json").write_text(json.dumps(dict(state=state,erate=1e3,
-            edir=edir.tolist(),target_strain=0.001,relaxation=False),indent=2),encoding="utf-8")
+            edir=edir.tolist(),target_strain=0.005,relaxation=False),indent=2),encoding="utf-8")
         final = sim.run(net,loading_state)
         print("Final strain:",final["strain"])
     finally:

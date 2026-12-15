@@ -1,4 +1,4 @@
-"""Density-relaxed network under [112] tension at 1e3/s to 0.1% (cutting control)."""
+"""Density-relaxed network under [112] tension at 1e3/s to 0.5% (cutting control)."""
 import argparse
 import os
 from pathlib import Path
@@ -47,14 +47,14 @@ def plateau(samples):
                 and np.ptp(means) <= .005*means.mean())
 
 
-def phase_driver(system, modules, folder, loading, edir):
+def phase_driver(system, modules, folder, loading, edir, restart=None):
     import pyexadis
     driver = pyexadis.Driver(system)
     driver.set_modules(modules["calforce"].force, modules["mobility"].mobility,
                        modules["timeint"].integrator, modules["collision"].collision,
                        modules["topology"].topology, modules["remesh"].remesh)
     driver.outputdir = str(folder)
-    driver.set_simulation()
+    driver.set_simulation(restart or "")
     ctrl = pyexadis.Driver.Control()
     ctrl.loading = (pyexadis.Driver.STRAIN_RATE_CONTROL if loading else pyexadis.Driver.STRESS_CONTROL)
     ctrl.appstress = np.zeros((3, 3))
@@ -62,7 +62,7 @@ def phase_driver(system, modules, folder, loading, edir):
     ctrl.rotation = False
     ctrl.erate = 1e3 if loading else 0.
     ctrl.printfreq = ctrl.propfreq = 1 if loading else 1000
-    ctrl.outfreq = 10 if loading else 1000000
+    ctrl.outfreq = 500 if loading else 1000000
     ctrl.write_data_config = loading
     ctrl.set_props(["step","strain","stress","density","time","dt","Nnodes","Nsegs"])
     driver.initialize(ctrl)
@@ -108,7 +108,8 @@ def relax(system, modules, folder, edir):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--init", default="../CuNiSi_cutting_debug_1um/init")
-    parser.add_argument("--out", default="output")
+    parser.add_argument("--out", default=None)
+    parser.add_argument("--restart-from", type=Path, help="Previous loading output directory")
     parser.add_argument("--check-runtime", action="store_true")
     args = parser.parse_args()
     import pyexadis
@@ -118,7 +119,7 @@ def main():
     if args.check_runtime:
         print(pyexadis.__file__)
         return
-    init, out = BASE_DIR/args.init, BASE_DIR/args.out
+    init, out = BASE_DIR/args.init, BASE_DIR/(args.out or ('output_005' if args.restart_from else 'output'))
     if out.exists() and any(out.iterdir()):
         raise FileExistsError("Output exists; select a new --out")
     table = np.loadtxt(init/"particles_small.data", ndmin=2)
@@ -135,9 +136,14 @@ def main():
         network.net.load_obstacles_mixed(geometry[:, :3].tolist(), geometry[:, 3].tolist(),
                                          table[:, 5].astype(int).tolist(), angles.tolist())
         print(f"Loaded {len(table)} type-1 particles: radius={geometry[0,3]:.4f} b, angle={np.rad2deg(angles[0]):g} deg")
+        restart = None
+        if args.restart_from:
+            sys.path.insert(0, str(BASE_DIR.parent/"CuNiSi_cutting_debug_1um"))
+            from loading_restart import prepare_restart
+            restart = prepare_restart(BASE_DIR/args.restart_from, out, np.asarray(network.net.get_nodes_array()))
         net = DisNetManager(network)
         folder = BASE_DIR/"relaxation"
-        if folder.exists() and any(folder.iterdir()):
+        if not restart and folder.exists() and any(folder.iterdir()):
             raise FileExistsError(f"Relaxation output already exists: {folder}")
         edir = Rorient @ (np.array([1.,1.,2.])/np.sqrt(6))
         modules = make_modules(net, dict(state))
@@ -145,15 +151,16 @@ def main():
         system.set_neighbor_cutoff(modules["calforce"].force.neighbor_cutoff)
         # PHYS-APPROX: density plateau indicates stable length; it does not prove
         # mechanical equilibrium. Track axial plastic drift for a stronger check.
-        relax(system, modules, folder, edir)
+        if not restart:
+            relax(system, modules, folder, edir)
         # New driver resets time/strain/step; same native system retains pins and obstacles.
-        driver, ctrl = phase_driver(system, modules, out, True, edir)
-        stepper = pyexadis.Driver.MAX_STRAIN(0.001)
+        driver, ctrl = phase_driver(system, modules, out, True, edir, restart)
+        stepper = pyexadis.Driver.MAX_STRAIN(0.005)
         while stepper.iterate(driver):
             driver.step(ctrl)
         final = driver.update_state({})
         print("Final loading strain:", final["strain"])
-        if abs(final["strain"]) < 0.001:
+        if abs(final["strain"]) < 0.005:
             raise RuntimeError("Loading stopped before target strain")
     finally:
         pyexadis.finalize()

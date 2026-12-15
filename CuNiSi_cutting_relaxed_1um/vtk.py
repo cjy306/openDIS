@@ -16,7 +16,7 @@ def main():
         parser.error("Require 0 <= start-step <= end-step")
     case = Path(__file__).resolve().parent
     repo = Path(os.environ.get("OPENDIS_ROOT", case.parent))
-    source = case / "output"
+    source = case / ("output_005" if (case/"output_005").is_dir() else "output")
     frames = []
     for frame in source.glob("config.*.data"):
         step = int(frame.stem.split(".")[-1])
@@ -34,7 +34,7 @@ def main():
 
     orientation = np.array([[1, -1, 0], [1, 1, -2], [1, 1, 1]], dtype=float)
     orientation /= np.linalg.norm(orientation, axis=1)[:, None]
-    target = case / "vtk_output"
+    target = case / ("vtk_output_005" if source.name == "output_005" else "vtk_output")
     target.mkdir(exist_ok=True)
     pyexadis.initialize()
     try:

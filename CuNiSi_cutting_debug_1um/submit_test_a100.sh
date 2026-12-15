@@ -5,7 +5,7 @@
 #SBATCH --ntasks=1
 #SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=32
-#SBATCH --time=05:00:00
+#SBATCH --time=16:00:00
 #SBATCH --output=slurm-%x-%j.out
 #SBATCH --error=slurm-%x-%j.err
 
@@ -21,10 +21,10 @@ export OMP_PLACES=threads
 
 test -r test.py || { echo "Missing test.py in $PWD" >&2; exit 1; }
 python -c "import pyexadis; print(pyexadis.__file__); assert hasattr(pyexadis.ExaDisNet, 'load_obstacles_mixed'), 'Missing load_obstacles_mixed'"
-if [[ ! -e init/init_config.data && ! -e init/particles_small.data ]]; then
+if [[ $# -eq 0 && ! -e init/init_config.data && ! -e init/particles_small.data ]]; then
     python -u generate.py
 fi
 for input in init/init_config.data init/particles_small.data; do
     [[ -s "$input" ]] || { echo "Missing or empty: $input" >&2; exit 1; }
 done
-python -u test.py
+python -u test.py "$@"

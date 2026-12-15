@@ -10,7 +10,8 @@ import matplotlib.pyplot as plt
 
 def main():
     case = Path(__file__).resolve().parent
-    source = case / "output" / "stress_strain_dens.dat"
+    folder = "output_005" if (case/"output_005/stress_strain_dens.dat").is_file() else "output"
+    source = case / folder / "stress_strain_dens.dat"
     with source.open() as stream:
         columns = stream.readline().lstrip("#").lower().split()
         indices = [columns.index(key) for key in ("strain", "stress", "density")]

@@ -17,12 +17,13 @@ def main():
     ax.set(xlabel="Relaxation time (ns)", ylabel=r"Dislocation density (m$^{-2}$)")
     fig.savefig(plots/"relaxation_density.png", dpi=200)
     plt.close(fig)
-    if not (case/"output/stress_strain_dens.dat").is_file():
+    folder = "output_005" if (case/"output_005/stress_strain_dens.dat").is_file() else "output"
+    if not (case/folder/"stress_strain_dens.dat").is_file():
         return
     fig, axes = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
     for directory, label in [(case.parent/"CuNiSi_cutting_debug_1um", "Unrelaxed"),
                              (case, "Relaxed")]:
-        with (directory/"output/stress_strain_dens.dat").open() as f:
+        with (directory/folder/"stress_strain_dens.dat").open() as f:
             names = f.readline().lstrip("#").lower().split()
             strain, stress, rho = np.loadtxt(f, usecols=[names.index(k) for k in
                 ("strain", "stress", "density")], ndmin=2).T
