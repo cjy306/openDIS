@@ -836,8 +836,37 @@ def write_data(N: DisNetManager, datafile: str):
     N.get_disnet(ExaDisNet).write_data(datafile)
 
 
+def _split_periodic_segments(r1, r2, origin, h, periodic):
+    """Split minimum-image segments at periodic faces, retaining parent and endpoint maps."""
+    periodic = np.asarray(periodic, dtype=bool)
+    inv = np.linalg.inv(h).T
+    start = (r1 - origin) @ inv
+    delta = (r2 - r1) @ inv
+    start[:, periodic] %= 1.0
+    # A minimum-image segment crosses at most one face per axis.
+    cuts = np.ones((len(r1), 5))
+    cuts[:, 0] = 0.
+    np.divide((delta > 0).astype(float) - start, delta, out=cuts[:, 1:4],
+              where=periodic & (delta != 0))
+    cuts[:, 1:4] = np.clip(cuts[:, 1:4], 0., 1.)
+    cuts.sort(axis=1)
+    # Coincident crossings at edges and corners must not create zero-length lines.
+    tol = 1e-12
+    parent, k = np.nonzero(np.diff(cuts, axis=1) > tol)
+    t0, t1 = cuts[parent, k], cuts[parent, k+1]
+    d = delta[parent]
+    a = start[parent] + t0[:, None] * d
+    b = start[parent] + t1[:, None] * d
+    shift = np.floor((a + b) / 2) * periodic
+    for end in (a, b):
+        end[:, periodic] = np.clip((end - shift)[:, periodic], 0., 1.)
+    virtual = np.column_stack((t0 > tol, t1 < 1. - tol))
+    return origin + a @ h.T, origin + b @ h.T, parent, virtual
+
+
 def write_vtk(N: DisNetManager, vtkfile: str, segprops={}, pbc_wrap=True,
-              crystal=None, add_slipsystems=True, verbose=False, precipitates=None, Rorient=None):
+              crystal=None, add_slipsystems=True, verbose=False, precipitates=None, Rorient=None,
+              split_pbc=False):
     """Write dislocation network to VTK format with automatic crystal type detection
     
     Args:
@@ -845,6 +874,7 @@ def write_vtk(N: DisNetManager, vtkfile: str, segprops={}, pbc_wrap=True,
         vtkfile: output VTK file path
         segprops: additional segment properties (dict)
         pbc_wrap: apply periodic boundary conditions (bool)
+        split_pbc: split lines at periodic faces for display within the primary cell
         crystal: crystal type ('FCC', 'BCC', or None for auto-detection)
         add_slipsystems: add slip system information (bool)
         verbose: print detailed information (bool)
@@ -914,8 +944,9 @@ def write_vtk(N: DisNetManager, vtkfile: str, segprops={}, pbc_wrap=True,
     
     cell = pyexadis.Cell(**data["cell"])
     cell_origin, cell_center, h = np.array(cell.origin), np.array(cell.center()), np.array(cell.h)
-    c = cell_origin + np.array([np.zeros(3), h[0], h[1], h[2], h[0]+h[1],
-                                h[0]+h[2], h[1]+h[2], h[0]+h[1]+h[2]])
+    axes = h.T if split_pbc else h
+    c = cell_origin + np.array([np.zeros(3), *axes, axes[0]+axes[1],
+                                axes[0]+axes[2], axes[1]+axes[2], axes.sum(axis=0)])
     
     nodes = data.get("nodes")
     rn = nodes.get("positions")
@@ -933,6 +964,15 @@ def write_vtk(N: DisNetManager, vtkfile: str, segprops={}, pbc_wrap=True,
     slip_ids = _compute_slip_system_ids(b, p, crystal=crystal, tol=1e-3, Rorient=Rorient)
     char_ids, char_angles = _compute_segment_character(b, r1, r2)
     
+    node_degree = np.bincount(segsnid.ravel(), minlength=len(rn))
+    virtual = np.zeros(segsnid.shape, dtype=bool)
+    if split_pbc:
+        r1, r2, parent, virtual = _split_periodic_segments(
+            r1, r2, cell_origin, h, cell.is_periodic())
+        segprops = {name: values[parent] for name, values in segprops.items()
+                    if isinstance(values, np.ndarray) and len(values) == len(segsnid)}
+        segsnid, b, p = segsnid[parent], b[parent], p[parent]
+        slip_ids, char_ids, char_angles = slip_ids[parent], char_ids[parent], char_angles[parent]
     nsegs = segsnid.shape[0]
     rsegs = np.hstack((r1, r2)).reshape(-1,3)
 
@@ -1036,13 +1076,6 @@ def write_vtk(N: DisNetManager, vtkfile: str, segprops={}, pbc_wrap=True,
         print(f"  VTK总点数: {nnodes_vtk}")
         print(f"  网络节点数: {nnodes_network}")
     
-    # 计算节点度数（每个节点连接的段数）
-    node_degree = np.zeros(nnodes_network, dtype=int)
-    for i in range(nsegs):
-        n1, n2 = segsnid[i]
-        node_degree[n1] += 1
-        node_degree[n2] += 1
-    
     # 获取节点约束信息
     constraint = nodes.get("constraints")
     if constraint is None:
@@ -1075,90 +1108,34 @@ def write_vtk(N: DisNetManager, vtkfile: str, segprops={}, pbc_wrap=True,
     # 写入POINT_DATA部分
     f.write(f"\nPOINT_DATA {nnodes_vtk}\n")
     
-    # ========== 方案1：为所有VTK点写入数据 ==========
-    # 前8个点是晶胞顶点（设为默认值）
-    # 后面的点对应段的端点
-    
-    # 写入节点度数
-    f.write("SCALARS NodeDegree int 1\n")
-    f.write("LOOKUP_TABLE default\n")
-    
-    # 晶胞顶点的度数（设为0）
-    for i in range(8):
-        f.write("0\n")
-    
-    # 段端点的度数
-    for i in range(nsegs):
-        n1, n2 = segsnid[i]
-        f.write(f"{node_degree[n1]}\n")
-        f.write(f"{node_degree[n2]}\n")
-    
-    # 写入节点约束
-    f.write("\nSCALARS Constraint int 1\n")
-    f.write("LOOKUP_TABLE default\n")
-    
-    # 晶胞顶点的约束（设为0）
-    for i in range(8):
-        f.write("0\n")
-    
-    # 段端点的约束
-    if constraint is not None:
-        try:
-            constraint_array = np.asarray(constraint)
-            for i in range(nsegs):
-                n1, n2 = segsnid[i]
-                c1 = constraint_array[n1] if n1 < len(constraint_array) else 0
-                c2 = constraint_array[n2] if n2 < len(constraint_array) else 0
-                if c1 is None:
-                    c1 = 0
-                if c2 is None:
-                    c2 = 0
-                f.write(f"{int(c1)}\n")
-                f.write(f"{int(c2)}\n")
-        except (TypeError, IndexError):
-            for i in range(nsegs):
-                f.write("0\n")
-                f.write("0\n")
-    else:
-        for i in range(2 * nsegs):
-            f.write("0\n")
-    
-    # 写入节点 tag：domain 和 index（与超算日志输出的节点编号一致）
-    node_tags = nodes.get("tags")  # shape (N, 2)，每行为 [domain, index]
+    # Face intersections are display points, not physical nodes or FR pins.
+    def write_point_field(name, values, default):
+        f.write(f"\nSCALARS {name} int 1\nLOOKUP_TABLE default\n")
+        np.savetxt(f, np.r_[np.full(8, default), values.ravel()], fmt="%d")
 
-    f.write("\nSCALARS NodeTag_Domain int 1\n")
-    f.write("LOOKUP_TABLE default\n")
-    for i in range(8):
-        f.write("-1\n")
-    for i in range(nsegs):
-        n1, n2 = segsnid[i]
-        f.write(f"{node_tags[n1][0]}\n")
-        f.write(f"{node_tags[n2][0]}\n")
+    def node_field(name, values, default):
+        mapped = np.full(segsnid.shape, default, dtype=int)
+        if values is not None:
+            valid = ~virtual & (segsnid < len(values))
+            selected = np.asarray(values)[segsnid[valid]]
+            if selected.dtype == object:
+                selected = [default if x is None else x for x in selected]
+            mapped[valid] = selected
+        write_point_field(name, mapped, default)
 
-    f.write("\nSCALARS NodeTag_Index int 1\n")
-    f.write("LOOKUP_TABLE default\n")
-    for i in range(8):
-        f.write("-1\n")
-    for i in range(nsegs):
-        n1, n2 = segsnid[i]
-        f.write(f"{node_tags[n1][1]}\n")
-        f.write(f"{node_tags[n2][1]}\n")
-
-    # 写入OutsideSphere字段（如果计算了）
+    node_field("NodeDegree", node_degree, 0)
+    node_field("Constraint", constraint, 0)
+    node_tags = np.asarray(nodes["tags"])
+    node_field("NodeTag_Domain", node_tags[:, 0], -1)
+    node_field("NodeTag_Index", node_tags[:, 1], -1)
+    if split_pbc:
+        write_point_field("PeriodicCut", virtual, 0)
     if outside_sphere is not None:
-        f.write("\nSCALARS OutsideSphere int 1\n")
-        f.write("LOOKUP_TABLE default\n")
-        
-        # 晶胞顶点的OutsideSphere（设为1，表示在球外）
-        for i in range(8):
-            f.write("1\n")
-        
-        # 段端点的OutsideSphere
-        for i in range(nsegs):
-            n1, n2 = segsnid[i]
-            f.write(f"{outside_sphere[n1]}\n")
-            f.write(f"{outside_sphere[n2]}\n")
-    
+        outside = outside_sphere[segsnid]
+        if virtual.any():
+            outside[virtual] = ~precipitates.is_inside_any_sphere(rsegs[virtual.ravel()])
+        write_point_field("OutsideSphere", outside, 1)
+
     f.close()
     
     if verbose:

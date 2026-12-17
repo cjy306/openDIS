@@ -41,7 +41,7 @@ def main():
     try:
         for step, frame in frames:
             write_vtk(read_paradis(str(frame)), str(target / f"config.{step:09d}.vtk"),
-                      crystal="FCC", Rorient=orientation)
+                      crystal="FCC", Rorient=orientation, split_pbc=True)
     finally:
         pyexadis.finalize()
     print(f"{len(frames)} frames in {target}")

@@ -66,7 +66,8 @@ def main():
         nodes, segs, layout = make_arrays(insert_frank_read_src, cell, args.seed)
         net = ExaDisNet(cell, nodes.tolist(), segs.tolist())
         net.write_data(str(folder / "init_config.data"))
-        write_vtk(DisNetManager(net), str(folder / "init_config.vtk"), crystal="FCC", Rorient=Rorient)
+        write_vtk(DisNetManager(net), str(folder / "init_config.vtk"), crystal="FCC",
+                  Rorient=Rorient, split_pbc=True)
         np.savetxt(folder / "source_layout.csv", layout, delimiter=",",
                    header="slip_id,theta_deg,x_b,y_b,z_b", comments="")
     finally:
