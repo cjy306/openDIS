@@ -12,7 +12,11 @@ def main():
     parser.add_argument("--start-step", type=int, default=0, help="First simulation step (inclusive)")
     parser.add_argument("--end-step", type=int, help="Last simulation step (inclusive)")
     parser.add_argument("--phase", choices=["relaxation", "loading"], default="loading")
+    parser.add_argument("--subdir", help="Folder name under vtk_output/<phase>/")
     args = parser.parse_args()
+    if args.subdir is not None and (not args.subdir or args.subdir in (".", "..")
+                                    or Path(args.subdir).name != args.subdir):
+        parser.error("--subdir requires a single folder name")
     if args.start_step < 0 or (args.end_step is not None and args.end_step < args.start_step):
         parser.error("Require 0 <= start-step <= end-step")
     case = Path(__file__).resolve().parent
@@ -36,6 +40,8 @@ def main():
     orientation = np.array([[1, -1, 0], [1, 1, -2], [1, 1, 1]], dtype=float)
     orientation /= np.linalg.norm(orientation, axis=1)[:, None]
     target = case / "vtk_output" / args.phase
+    if args.subdir:
+        target /= args.subdir
     target.mkdir(parents=True, exist_ok=True)
     pyexadis.initialize()
     try:
