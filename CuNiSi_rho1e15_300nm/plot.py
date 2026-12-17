@@ -18,20 +18,31 @@ def relaxation_average(path):
     if not np.allclose(end_ns, time * 1e9, rtol=1e-6):
         raise ValueError("Relaxation time and accumulated dt disagree")
     # Interpolate the cumulative integral to split boundary-crossing steps.
-    # Only full 1 ns intervals contribute, with each mean at its midpoint.
+    # Place each complete 1 ns mean at its right edge.
     edges = np.arange(int(end_ns[-1] + 1e-9) + 1)
     integral = np.interp(edges, np.r_[0., end_ns], np.r_[0., np.cumsum(rho * (dt * 1e9))])
-    return edges[:-1] + 0.5, np.diff(integral)
+    return edges[1:], np.diff(integral)
 
 
 def plot_relaxation(path, plots):
     time, rho = relaxation_average(path)
+    initial = path.with_name("density_time.dat")
+    if initial.is_file():
+        t0, rho0 = np.loadtxt(initial, usecols=(0, 1), max_rows=1, ndmin=2)[0]
+        if t0 != 0 or not np.isfinite(rho0) or rho0 <= 0:
+            raise ValueError(f"Invalid initial density at 0 ns in {initial}")
+        time, rho = np.r_[t0, time], np.r_[rho0, rho]
+    else:
+        print(f"Skipping initial density at 0 ns: missing {initial}")
     if not len(time):
         print("No complete 1 ns relaxation interval yet.")
         return
     fig, ax = plt.subplots(layout="constrained")
-    ax.plot(time, rho, color="C0", lw=1.2, marker="." if len(time) == 1 else None,
-            label="1 ns time-weighted mean")
+    if time[0] == 0:
+        ax.plot(0, rho[0], "o", color="C0", ms=4, label="Initial density")
+    if time[-1] > 0:
+        ax.plot(time, rho, color="C0", lw=1.2, marker="." if len(time) == 1 else None,
+                label="Time-weighted mean over preceding 1 ns")
     ax.legend(loc="upper right")
     ax.grid(alpha=0.2)
     ax.set(xlabel="Relaxation time (ns)", ylabel=r"Dislocation density (m$^{-2}$)")
