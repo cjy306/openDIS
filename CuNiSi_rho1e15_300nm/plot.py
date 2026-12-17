@@ -7,16 +7,31 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
+def relaxation_average(path):
+    step, rho, time, dt = np.loadtxt(path, usecols=(0, 3, 4, 5), ndmin=2).T
+    if not len(step):
+        return np.array([]), np.array([])
+    if step[0] != 1 or np.any(np.diff(step) != 1) or np.any(dt <= 0):
+        raise ValueError("Expected consecutive relaxation steps from step 1 with positive dt")
+    # Use dt to avoid rounding small increments in the printed absolute time.
+    end_ns = np.cumsum(dt * 1e9)
+    if not np.allclose(end_ns, time * 1e9, rtol=1e-6):
+        raise ValueError("Relaxation time and accumulated dt disagree")
+    # Interpolate the cumulative integral to split boundary-crossing steps.
+    # Only full 1 ns intervals contribute, with each mean at its midpoint.
+    edges = np.arange(int(end_ns[-1] + 1e-9) + 1)
+    integral = np.interp(edges, np.r_[0., end_ns], np.r_[0., np.cumsum(rho * (dt * 1e9))])
+    return edges[:-1] + 0.5, np.diff(integral)
+
+
 def plot_relaxation(path, plots):
-    time, rho = np.loadtxt(path, usecols=(0, 1), ndmin=2).T
+    time, rho = relaxation_average(path)
+    if not len(time):
+        print("No complete 1 ns relaxation interval yet.")
+        return
     fig, ax = plt.subplots(layout="constrained")
-    ax.plot(time, rho, color="C0", alpha=0.28, lw=0.8, label="Raw")
-    # Samples are 1 ns apart. Use only complete, centered 20 ns windows.
-    if len(time) >= 21:
-        weights = np.ones(21)
-        weights[[0, -1]] = 0.5
-        mean = np.convolve(rho, weights / 20, mode="valid")
-        ax.plot(time[10:-10], mean, color="C0", lw=1.6, label="20 ns moving average")
+    ax.plot(time, rho, color="C0", lw=1.2, marker="." if len(time) == 1 else None,
+            label="1 ns time-weighted mean")
     ax.legend(loc="upper right")
     ax.grid(alpha=0.2)
     ax.set(xlabel="Relaxation time (ns)", ylabel=r"Dislocation density (m$^{-2}$)")
@@ -55,12 +70,14 @@ def main():
     case = Path(__file__).resolve().parent
     plots = case / "plots"
     plots.mkdir(exist_ok=True)
-    trace = case / "relaxation/density_time.dat"
+    trace = case / "relaxation/stress_strain_dens.dat"
     history = case / "output/stress_strain_dens.dat"
     if not trace.is_file() and not history.is_file():
-        raise FileNotFoundError("No relaxation or loading history found")
+        raise FileNotFoundError("Expected stress_strain_dens.dat in relaxation/ or output/")
     if trace.is_file():
         plot_relaxation(trace, plots)
+    else:
+        print(f"Skipping relaxation plot: missing per-step data in {trace}")
     if history.is_file():
         plot_loading(history, plots)
 
