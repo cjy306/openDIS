@@ -14,6 +14,8 @@ for part in ("python", "lib", "core/pydis/python", "core/exadis/python"):
 Rorient = np.array([[1., -1., 0.], [1., 1., -2.], [1., 1., 1.]])
 Rorient /= np.linalg.norm(Rorient, axis=1)[:, None]
 MAX_STRAIN = 0.01
+NS = 1e-9
+PLASTIC_LIMIT = 1e-7  # Fan et al. (2021), Methods, DOI 10.1038/s41467-021-21939-1
 state = {
     "crystal": "fcc", "Rorient": Rorient.tolist(),
     "burgmag": 0.2556e-9, "mu": 48e9, "nu": .324, "a": 4.,
@@ -39,14 +41,42 @@ def make_modules(net, state):
                 topology=topology, remesh=remesh, cross_slip=None)
 
 
-def plateau(samples):
-    # 31 equally spaced values span three adjacent, inclusive 10 ns windows.
-    if len(samples) < 31:
-        return False
+def density_metrics(samples):
+    # Keep the original three inclusive 10 ns windows, now using 1 ns means.
     windows = np.array([samples[i:i+11] for i in (0, 10, 20)])
     means = windows.mean(axis=1)
-    return bool(np.all(means > 0) and np.all(np.ptp(windows, axis=1) <= .01*means)
-                and np.ptp(means) <= .005*means.mean())
+    if not np.all(means > 0):
+        return np.inf, np.inf
+    spread = np.max(np.ptp(windows, axis=1) / means)
+    drift = np.ptp(means) / means.mean()
+    return spread, drift
+
+
+def relaxed(rows):
+    if len(rows) < 31:
+        return False
+    spread, drift = density_metrics([row[3] for row in rows[-31:]])
+    # PHYS-APPROX: net axial strain can hide cancelling slip or transverse
+    # motion. Track the full plastic strain tensor to test all components.
+    delta_ep = abs(rows[-1][2] - rows[-11][2])
+    print(f"Relaxation {int(rows[-1][0])} ns: max density range={spread:.4%}, "
+          f"mean drift={drift:.4%}, |delta_ep_axial_10ns|={delta_ep:.6e}")
+    return bool(spread <= .01 and drift <= .005 and delta_ep < PLASTIC_LIMIT)
+
+
+def legacy_means(folder, step, sample, rho0):
+    # Older checkpoints saved instantaneous samples only. Recover the means
+    # and unfinished bin from the per-step trace using plot.py's convention.
+    if not step:
+        return np.array([rho0]), 0.
+    steps, rho, dt = np.loadtxt(folder / "stress_strain_dens.dat", skiprows=1,
+                               usecols=(0, 3, 5), max_rows=step, ndmin=2).T
+    if len(steps) != step or steps[-1] != step or not np.all(np.diff(steps) == 1) or np.any(dt <= 0):
+        raise ValueError("Incomplete relaxation history for legacy checkpoint")
+    end = np.r_[0., np.cumsum(dt / NS)]
+    integral = np.r_[0., np.cumsum(rho * (dt / NS))]
+    at_ns = np.interp(np.arange(sample + 1), end, integral)
+    return np.r_[rho0, np.diff(at_ns)], integral[-1] - at_ns[-1]
 
 
 def phase_driver(system, modules, folder, loading, edir, restart=None):
@@ -71,18 +101,20 @@ def phase_driver(system, modules, folder, loading, edir, restart=None):
     return driver, ctrl
 
 
-def checkpoint(folder, step, plastic=0., sample=0):
+def checkpoint(folder, step, plastic=0., sample=0, partial=None):
     # Commit only after ExaDiS has finished writing this frame.
     src = folder / f"restart.{step}.exadis"
     if not src.is_file():
         raise FileNotFoundError(src)
     tmp = folder / "progress.tmp"
-    tmp.write_text(json.dumps([step, plastic, sample]))
+    progress = [step, plastic, sample]
+    if partial is not None:
+        progress.append(float(partial))
+    tmp.write_text(json.dumps(progress))
     tmp.replace(folder / "progress.json")
 
 
-def resume(folder):
-    step, plastic, sample = json.loads((folder / "progress.json").read_text())
+def resume(folder, step):
     # initialize() re-emits the restored step. Keep an intact fallback copy.
     src = folder / f"restart.{step}.exadis"
     safe = folder / f"resume_{step}.exadis"
@@ -98,29 +130,40 @@ def resume(folder):
                 break
             out.write(line)
     tmp.replace(history)
-    return str(safe), step, plastic, sample
+    return str(safe)
 
 
 def relax(system, modules, folder, edir, restarting):
     import pyexadis
-    restart, step, plastic, sample = resume(folder) if restarting else (None, 0, 0., 0)
+    path = folder / "density_time.dat"
+    header = "time_ns density_m-2 cumulative_axial_plastic_strain preceding_1ns_mean_density_m-2"
+    if restarting:
+        step, plastic, sample, *saved = json.loads((folder / "progress.json").read_text())
+        rows = np.loadtxt(path, skiprows=1, max_rows=sample+1, ndmin=2)
+        if not np.array_equal(rows[:, 0], np.arange(sample+1)):
+            raise ValueError("Missing relaxation samples")
+        if saved:
+            if rows.shape[1] != 4:
+                raise ValueError("Missing 1 ns means for relaxation checkpoint")
+            partial = saved[0]
+        else:
+            means, partial = legacy_means(folder, step, sample, rows[0, 1])
+            rows = np.column_stack((rows[:, :3], means))
+        restart = resume(folder, step)
+        # Retain only the history corresponding to the committed checkpoint.
+        tmp = path.with_suffix(".tmp")
+        np.savetxt(tmp, rows, header=header, fmt="%.17g")
+        tmp.replace(path)
+        samples = rows[-31:].tolist()
+    else:
+        restart, plastic, sample, partial = None, 0., 0, 0.
     driver, ctrl = phase_driver(system, modules, folder, False, edir, restart)
     current = driver.update_state({})
     t, rho = current["time"], current["density"]
-    path = folder / "density_time.dat"
-    if restarting:
-        rows = np.loadtxt(path, max_rows=sample+1, ndmin=2)
-        if len(rows) != sample+1 or rows[-1, 0] != sample:
-            raise ValueError("Missing relaxation samples")
-        # Retain only the history corresponding to the committed checkpoint.
-        tmp = path.with_suffix(".tmp")
-        np.savetxt(tmp, rows, header="time_ns density_m-2 cumulative_axial_plastic_strain")
-        tmp.replace(path)
-        samples = rows[-31:, 1].tolist()
-    else:
-        path.write_text(f"# time_ns density_m-2 cumulative_axial_plastic_strain\n0 {rho:.17g} 0\n")
-        samples = [rho]
-        checkpoint(folder, 0)
+    if not restarting:
+        path.write_text(f"# {header}\n0 {rho:.17g} 0 {rho:.17g}\n")
+        samples = [[0, rho, 0., rho]]
+        checkpoint(folder, 0, partial=partial)
     stepper = pyexadis.Driver.MAX_TIME(float("inf"))
     with path.open("a", buffering=1) as log:
         while stepper.iterate(driver):
@@ -129,22 +172,27 @@ def relax(system, modules, folder, edir, restarting):
             now, step = current["time"], current["istep"]
             dep, _, new_rho = system.get_plastic_strain()
             new_plastic = plastic + float(edir @ np.asarray(dep).reshape(3, 3) @ edir)
-            while (sample+1)*1e-9 <= now:
+            # Match plot.py: weight step-end density by the time spent in
+            # each 1 ns bin, splitting a step exactly at the bin boundary.
+            left = t
+            while (sample+1)*NS <= now:
                 sample += 1
-                w = (sample*1e-9 - t)/(now-t)
+                edge = sample * NS
+                partial += new_rho * ((edge - left) / NS)
+                w = (edge - t)/(now-t)
                 value = rho + w*(new_rho-rho)
                 ep = plastic + w*(new_plastic-plastic)
-                log.write(f"{sample} {value:.17g} {ep:.17g}\n")
-                samples = (samples + [value])[-31:]
-                # PHYS-APPROX: stable length alone cannot prove equilibrium;
-                # upgrade by adding an axial plastic drift threshold.
-                if sample % 10 == 0 and plateau(samples):
-                    print(f"Density plateau at {sample} ns, rho={new_rho:.6e}")
+                log.write(f"{sample} {value:.17g} {ep:.17g} {partial:.17g}\n")
+                samples = (samples + [[sample, value, ep, partial]])[-31:]
+                left, partial = edge, 0.
+                if sample % 10 == 0 and relaxed(samples):
+                    print(f"Relaxation converged at {sample} ns, step={step}, rho={new_rho:.6e}")
                     return
+            partial += new_rho * ((now - left) / NS)
             t, rho, plastic = now, new_rho, new_plastic
             if step % 500 == 0:
-                checkpoint(folder, step, plastic, sample)
-    raise RuntimeError("Relaxation stopped before density convergence")
+                checkpoint(folder, step, plastic, sample, partial)
+    raise RuntimeError("Relaxation stopped before density and plastic strain converged")
 
 
 def run(restarting):
@@ -163,7 +211,8 @@ def run(restarting):
     system.set_neighbor_cutoff(modules["calforce"].force.neighbor_cutoff)
     edir = Rorient @ np.array([0., 0., 1.])
     if (out/"progress.json").exists():
-        restart, step, _, _ = resume(out)
+        step, _, _ = json.loads((out / "progress.json").read_text())
+        restart = resume(out, step)
     else:
         if out.exists():
             raise RuntimeError("Incomplete loading initialization. Preserve output and move it aside before retrying.")
